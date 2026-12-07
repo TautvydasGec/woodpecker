@@ -4823,6 +4823,9 @@ const docTemplate = `{
         "CancelInfo": {
             "type": "object",
             "properties": {
+                "branch_deleted": {
+                    "type": "boolean"
+                },
                 "canceled_by_step": {
                     "type": "string"
                 },
