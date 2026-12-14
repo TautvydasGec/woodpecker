@@ -1,0 +1,79 @@
+name: Server image
+
+on:
+  push:
+    branches:
+      - 'mediatool/v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: server-image-${{ github.ref }}
+
+jobs:
+  server-image:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Name the image
+        id: name
+        run: |
+          upstream="${GITHUB_REF_NAME#mediatool/}"
+          if ! [[ "$GITHUB_REF_NAME" =~ ^mediatool/v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::run this on a mediatool/<upstream tag> branch, such as mediatool/v3.21.0"
+            exit 1
+          fi
+          tag="$upstream-mt-${GITHUB_SHA::10}"
+          {
+            echo "tag=$tag"
+            echo "version=${tag#v}"
+            echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER}/woodpecker-server:$tag"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+
+      - name: Build web
+        working-directory: web
+        run: |
+          corepack pnpm install --frozen-lockfile
+          corepack pnpm build
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+
+      - name: Build server
+        env:
+          CGO_ENABLED: '1'
+          VERSION: ${{ steps.name.outputs.version }}
+        run: |
+          go build \
+            -tags 'netgo osusergo grpcnotrace sqlite' \
+            -ldflags "-linkmode external -s -w -extldflags -static -X go.woodpecker-ci.org/woodpecker/v3/version.Version=$VERSION" \
+            -o dist/server/linux_amd64/woodpecker-server \
+            ./cmd/server
+          dist/server/linux_amd64/woodpecker-server --version
+
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: docker/Dockerfile.server.multiarch.rootless
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.name.outputs.image }}
